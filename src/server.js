@@ -7,7 +7,6 @@
 
 const app = require('./app');
 const config = require('./config/config');
-const { connectPostgres } = require('./config/database');
 const { connectMongoDB } = require('./config/mongodb');
 const logger = require('./utils/logger');
 
@@ -16,12 +15,9 @@ const logger = require('./utils/logger');
  */
 const startServer = async () => {
   try {
-    // Connect to databases
-    logger.info('🔌 Connecting to databases...');
-    await Promise.all([
-      connectPostgres(),
-      connectMongoDB()
-    ]);
+    // Connect to MongoDB
+    logger.info('🔌 Connecting to database...');
+    await connectMongoDB();
     
     // Start Express server
     const server = app.listen(config.port, () => {
@@ -42,12 +38,9 @@ const startServer = async () => {
         logger.info('✅ HTTP server closed');
         
         try {
-          // Close database connections
-          await Promise.all([
-            require('./config/database').sequelize.close(),
-            require('./config/mongodb').mongoose.connection.close()
-          ]);
-          logger.info('✅ Database connections closed');
+          // Close database connection
+          await require('./config/mongodb').mongoose.connection.close();
+          logger.info('✅ Database connection closed');
           
           logger.info('👋 Graceful shutdown completed');
           process.exit(0);

@@ -11,10 +11,6 @@ require('dotenv').config();
 const requiredEnvVars = [
   'NODE_ENV',
   'PORT',
-  'PG_HOST',
-  'PG_DATABASE',
-  'PG_USER',
-  'PG_PASSWORD',
   'MONGODB_URI',
   'JWT_SECRET',
   'JWT_REFRESH_SECRET'
@@ -31,30 +27,6 @@ const config = {
   // Server Configuration
   env: process.env.NODE_ENV || 'development',
   port: parseInt(process.env.PORT, 10) || 5000,
-  
-  // PostgreSQL Configuration
-  postgres: {
-    host: process.env.PG_HOST,
-    port: parseInt(process.env.PG_PORT, 10) || 5432,
-    database: process.env.PG_DATABASE,
-    username: process.env.PG_USER,
-    password: process.env.PG_PASSWORD,
-    dialect: 'postgres',
-    
-    // Connection pool settings (PERFORMANCE)
-    pool: {
-      max: 10,      // Maximum connections
-      min: 0,       // Minimum connections
-      acquire: 30000, // Max time to get connection (ms)
-      idle: 10000   // Max idle time before release (ms)
-    },
-    
-    // Logging
-    logging: process.env.NODE_ENV === 'development' ? console.log : false,
-    
-    // Timezone
-    timezone: '+00:00'
-  },
   
   // MongoDB Configuration
   mongodb: {

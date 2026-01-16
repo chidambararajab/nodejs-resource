@@ -6,8 +6,7 @@
  * Controllers handle HTTP, Services handle domain logic
  */
 
-const { User } = require('../models/postgres');
-const { comparePassword } = require('../utils/password');
+const { User } = require('../models/mongodb');
 const { generateAccessToken, generateRefreshToken, verifyRefreshToken } = require('../utils/jwt');
 const ApiError = require('../utils/ApiError');
 
@@ -16,7 +15,7 @@ const ApiError = require('../utils/ApiError');
  */
 const register = async (userData) => {
   // Check if user already exists
-  const existingUser = await User.findOne({ where: { email: userData.email } });
+  const existingUser = await User.findOne({ email: userData.email });
   if (existingUser) {
     throw new ApiError(400, 'Email already registered');
   }
@@ -25,11 +24,12 @@ const register = async (userData) => {
   const user = await User.create(userData);
   
   // Generate tokens
-  const accessToken = generateAccessToken({ id: user.id, role: user.role });
-  const refreshToken = generateRefreshToken({ id: user.id });
+  const accessToken = generateAccessToken({ id: user._id.toString(), role: user.role });
+  const refreshToken = generateRefreshToken({ id: user._id.toString() });
   
   // Store refresh token in database
-  await user.update({ refreshToken });
+  user.refreshToken = refreshToken;
+  await user.save();
   
   return {
     user,
@@ -43,10 +43,7 @@ const register = async (userData) => {
  */
 const login = async (email, password) => {
   // Find user by email (include password for comparison)
-  const user = await User.findOne({
-    where: { email },
-    attributes: { include: ['password'] } // Password excluded by default
-  });
+  const user = await User.findOne({ email }).select('+password');
   
   if (!user) {
     throw new ApiError(401, 'Invalid email or password');
@@ -57,27 +54,23 @@ const login = async (email, password) => {
     throw new ApiError(401, 'Account is deactivated');
   }
   
-  // Verify password
-  const isPasswordValid = await comparePassword(password, user.password);
+  // Verify password (using instance method)
+  const isPasswordValid = await user.comparePassword(password);
   if (!isPasswordValid) {
     throw new ApiError(401, 'Invalid email or password');
   }
   
   // Generate tokens
-  const accessToken = generateAccessToken({ id: user.id, role: user.role });
-  const refreshToken = generateRefreshToken({ id: user.id });
+  const accessToken = generateAccessToken({ id: user._id.toString(), role: user.role });
+  const refreshToken = generateRefreshToken({ id: user._id.toString() });
   
   // Update refresh token and last login
-  await user.update({
-    refreshToken,
-    lastLoginAt: new Date()
-  });
-  
-  // Remove password from user object
-  delete user.dataValues.password;
+  user.refreshToken = refreshToken;
+  user.lastLoginAt = new Date();
+  await user.save();
   
   return {
-    user,
+    user: user.toJSON(), // This will exclude password and refreshToken
     accessToken,
     refreshToken
   };
@@ -96,7 +89,7 @@ const refresh = async (refreshTokenInput) => {
   }
   
   // Find user and verify stored refresh token matches
-  const user = await User.findByPk(decoded.id);
+  const user = await User.findById(decoded.id).select('+refreshToken');
   if (!user || user.refreshToken !== refreshTokenInput) {
     throw new ApiError(401, 'Invalid refresh token');
   }
@@ -106,7 +99,7 @@ const refresh = async (refreshTokenInput) => {
   }
   
   // Generate new access token
-  const accessToken = generateAccessToken({ id: user.id, role: user.role });
+  const accessToken = generateAccessToken({ id: user._id.toString(), role: user.role });
   
   return { accessToken };
 };
@@ -116,10 +109,7 @@ const refresh = async (refreshTokenInput) => {
  */
 const logout = async (userId) => {
   // Remove refresh token from database
-  await User.update(
-    { refreshToken: null },
-    { where: { id: userId } }
-  );
+  await User.findByIdAndUpdate(userId, { refreshToken: null });
   
   return { message: 'Logged out successfully' };
 };

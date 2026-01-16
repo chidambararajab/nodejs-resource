@@ -51,10 +51,11 @@ const authorizeOwner = (getResourceUserId) => {
       // Get resource owner's user ID
       const resourceUserId = await getResourceUserId(req);
       
-      // Check if current user owns the resource
-      if (req.user.id !== resourceUserId) {
-        throw new ApiError(403, 'Not authorized to access this resource');
-      }
+    // Check if current user owns the resource
+    // Convert both to strings for comparison (MongoDB ObjectId vs string)
+    if (req.user._id.toString() !== resourceUserId.toString()) {
+      throw new ApiError(403, 'Not authorized to access this resource');
+    }
       
       next();
     } catch (error) {

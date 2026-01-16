@@ -8,7 +8,7 @@
 const jwt = require('jsonwebtoken');
 const asyncHandler = require('./asyncHandler');
 const ApiError = require('../utils/ApiError');
-const { User } = require('../models/postgres');
+const { User } = require('../models/mongodb');
 const config = require('../config/config');
 
 /**
@@ -36,10 +36,8 @@ const protect = asyncHandler(async (req, res, next) => {
     // Verify token
     const decoded = jwt.verify(token, config.jwt.secret);
     
-    // Attach user to request (exclude password)
-    req.user = await User.findByPk(decoded.id, {
-      attributes: { exclude: ['password', 'refreshToken'] }
-    });
+    // Attach user to request (password and refreshToken excluded by default in schema)
+    req.user = await User.findById(decoded.id);
     
     // User not found (deleted after token was issued)
     if (!req.user) {
@@ -82,9 +80,7 @@ const optionalAuth = asyncHandler(async (req, res, next) => {
   if (token) {
     try {
       const decoded = jwt.verify(token, config.jwt.secret);
-      req.user = await User.findByPk(decoded.id, {
-        attributes: { exclude: ['password', 'refreshToken'] }
-      });
+      req.user = await User.findById(decoded.id);
     } catch (error) {
       // Silently fail for optional auth
       req.user = null;

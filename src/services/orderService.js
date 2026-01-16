@@ -6,9 +6,8 @@
  * PostgreSQL for orders, MongoDB for products
  */
 
-const { Order, OrderItem } = require('../models/postgres');
-const { Product } = require('../models/mongodb');
-const { sequelize } = require('../config/database');
+const { Order, Product } = require('../models/mongodb');
+const { mongoose } = require('../config/mongodb');
 const ApiError = require('../utils/ApiError');
 
 /**
@@ -19,13 +18,17 @@ const ApiError = require('../utils/ApiError');
 const createOrder = async (userId, orderData) => {
   const { items, shippingAddress, paymentMethod, notes } = orderData;
   
-  // Start PostgreSQL transaction
-  const transaction = await sequelize.transaction();
+  // Start MongoDB session for transaction
+  const session = await mongoose.startSession();
+  session.startTransaction();
   
   try {
     // 1. Fetch products from MongoDB and validate stock
     const productIds = items.map(item => item.productId);
-    const products = await Product.find({ _id: { $in: productIds }, isActive: true });
+    const products = await Product.find({ 
+      _id: { $in: productIds }, 
+      isActive: true 
+    }).session(session);
     
     if (products.length !== items.length) {
       throw new ApiError(400, 'One or more products not found');
@@ -64,30 +67,17 @@ const createOrder = async (userId, orderData) => {
       });
     }
     
-    // 3. Generate order number
-    const orderNumber = `ORD-${Date.now()}-${Math.random().toString(36).substr(2, 9).toUpperCase()}`;
-    
-    // 4. Create order in PostgreSQL
-    const order = await Order.create({
+    // 3. Create order with embedded items
+    const order = await Order.create([{
       userId,
-      orderNumber,
       totalAmount,
       shippingAddress,
       paymentMethod,
-      notes
-    }, { transaction });
+      notes,
+      items: orderItems
+    }], { session });
     
-    // 5. Create order items in PostgreSQL
-    const createdItems = await Promise.all(
-      orderItems.map(item =>
-        OrderItem.create({
-          ...item,
-          orderId: order.id
-        }, { transaction })
-      )
-    );
-    
-    // 6. Update product stock in MongoDB
+    // 4. Update product stock
     await Promise.all(
       items.map(item =>
         Product.findByIdAndUpdate(
@@ -97,23 +87,22 @@ const createOrder = async (userId, orderData) => {
               stock: -item.quantity,
               soldCount: item.quantity
             }
-          }
+          },
+          { session }
         )
       )
     );
     
     // Commit transaction
-    await transaction.commit();
+    await session.commitTransaction();
+    session.endSession();
     
-    // Return order with items
-    return {
-      ...order.toJSON(),
-      items: createdItems
-    };
+    return order[0];
     
   } catch (error) {
     // Rollback transaction on error
-    await transaction.rollback();
+    await session.abortTransaction();
+    session.endSession();
     throw error;
   }
 };
@@ -127,18 +116,15 @@ const getUserOrders = async (userId, query = {}) => {
   const filter = { userId };
   if (status) filter.status = status;
   
-  const offset = (parseInt(page) - 1) * parseInt(limit);
+  const skip = (parseInt(page) - 1) * parseInt(limit);
   
-  const { rows: orders, count: total } = await Order.findAndCountAll({
-    where: filter,
-    include: [{
-      model: OrderItem,
-      as: 'items'
-    }],
-    limit: parseInt(limit),
-    offset,
-    order: [[sortBy.replace('-', ''), sortBy.startsWith('-') ? 'DESC' : 'ASC']]
-  });
+  const [orders, total] = await Promise.all([
+    Order.find(filter)
+      .sort(sortBy)
+      .limit(parseInt(limit))
+      .skip(skip),
+    Order.countDocuments(filter)
+  ]);
   
   return {
     orders,
@@ -155,19 +141,14 @@ const getUserOrders = async (userId, query = {}) => {
  * Get single order
  */
 const getOrderById = async (orderId, userId, userRole) => {
-  const order = await Order.findByPk(orderId, {
-    include: [{
-      model: OrderItem,
-      as: 'items'
-    }]
-  });
+  const order = await Order.findById(orderId);
   
   if (!order) {
     throw new ApiError(404, 'Order not found');
   }
   
   // Users can only see their own orders, admins can see all
-  if (userRole !== 'admin' && order.userId !== userId) {
+  if (userRole !== 'admin' && order.userId.toString() !== userId) {
     throw new ApiError(403, 'Not authorized to view this order');
   }
   
@@ -178,7 +159,7 @@ const getOrderById = async (orderId, userId, userRole) => {
  * Update order status (Admin only)
  */
 const updateOrderStatus = async (orderId, statusData) => {
-  const order = await Order.findByPk(orderId);
+  const order = await Order.findById(orderId);
   
   if (!order) {
     throw new ApiError(404, 'Order not found');
@@ -214,20 +195,18 @@ const updateOrderStatus = async (orderId, statusData) => {
  * Cancel order
  */
 const cancelOrder = async (orderId, userId, userRole) => {
-  const transaction = await sequelize.transaction();
+  const session = await mongoose.startSession();
+  session.startTransaction();
   
   try {
-    const order = await Order.findByPk(orderId, {
-      include: [{ model: OrderItem, as: 'items' }],
-      transaction
-    });
+    const order = await Order.findById(orderId).session(session);
     
     if (!order) {
       throw new ApiError(404, 'Order not found');
     }
     
     // Users can only cancel their own orders
-    if (userRole !== 'admin' && order.userId !== userId) {
+    if (userRole !== 'admin' && order.userId.toString() !== userId) {
       throw new ApiError(403, 'Not authorized to cancel this order');
     }
     
@@ -238,26 +217,32 @@ const cancelOrder = async (orderId, userId, userRole) => {
     
     // Update order status
     order.status = 'cancelled';
-    await order.save({ transaction });
+    await order.save({ session });
     
-    // Restore product stock in MongoDB
+    // Restore product stock
     await Promise.all(
       order.items.map(item =>
-        Product.findByIdAndUpdate(item.productId, {
-          $inc: {
-            stock: item.quantity,
-            soldCount: -item.quantity
-          }
-        })
+        Product.findByIdAndUpdate(
+          item.productId,
+          {
+            $inc: {
+              stock: item.quantity,
+              soldCount: -item.quantity
+            }
+          },
+          { session }
+        )
       )
     );
     
-    await transaction.commit();
+    await session.commitTransaction();
+    session.endSession();
     
     return order;
     
   } catch (error) {
-    await transaction.rollback();
+    await session.abortTransaction();
+    session.endSession();
     throw error;
   }
 };
